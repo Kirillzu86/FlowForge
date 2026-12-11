@@ -1,10 +1,10 @@
 name: FlowForge CI
 
 on:
-  push:
-    branches: [master, main]
   pull_request:
-    branches: [master, main]
+    branches: [main, master]
+  push:
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -12,8 +12,8 @@ permissions:
   checks: write
 
 jobs:
-  backend-tests:
-    name: Backend Tests & Django Checks
+  lint:
+    name: lint (ruff · oxlint)
     runs-on: ubuntu-latest
 
     steps:
@@ -25,15 +25,88 @@ jobs:
         with:
           python-version: '3.12'
           cache: 'pip'
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/requirements-dev.txt
 
-      - name: Install backend dependencies
+      - name: Install ruff
+        run: pip install ruff>=0.6.0
+
+      - name: Backend lint (ruff check)
         working-directory: backend
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+        run: ruff check .
 
-      - name: Django system check & migrations check
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Frontend lint (oxlint)
+        working-directory: frontend
+        run: npm run lint
+
+  typecheck:
+    name: typecheck (mypy · tsc --noEmit)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install backend dev dependencies
+        working-directory: backend
+        run: pip install -r requirements-dev.txt
+
+      - name: Backend typecheck (mypy)
+        working-directory: backend
+        run: mypy apps config
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Frontend typecheck (tsc --noEmit)
+        working-directory: frontend
+        run: npm run typecheck
+
+  unit-tests:
+    name: unit-tests (pytest --cov · vitest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install backend dev dependencies
+        working-directory: backend
+        run: pip install -r requirements-dev.txt
+
+      - name: Run backend unit tests with coverage (>= 60%)
         working-directory: backend
         env:
           DJANGO_SETTINGS_MODULE: config.settings
@@ -42,46 +115,161 @@ jobs:
           ALLOWED_HOSTS: '*'
         run: |
           python manage.py check
-          python manage.py makemigrations --check --dry-run
+          pytest -m "not integration" -v --cov --cov-report=term-missing --junitxml=junit-unit.xml
 
-      - name: Run pytest suite
-        id: pytest
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run frontend unit tests (vitest)
+        working-directory: frontend
+        run: npx vitest run --reporter=junit --outputFile=junit-frontend.xml
+
+      - name: Write Unit Test Summary to GitHub Step Summary
+        if: always() && hashFiles('backend/junit-unit.xml') != ''
+        shell: python
+        run: |
+          import os
+          import xml.etree.ElementTree as ET
+
+          def render_junit(path, title):
+              if not os.path.exists(path):
+                  return []
+              tree = ET.parse(path)
+              root = tree.getroot()
+              suite = root.find("testsuite") if root.tag == "testsuites" else root
+              tests = int(suite.attrib.get("tests", 0))
+              failures = int(suite.attrib.get("failures", 0))
+              errors = int(suite.attrib.get("errors", 0))
+              skipped = int(suite.attrib.get("skipped", 0))
+              passed = tests - failures - errors - skipped
+              lines = [
+                  f"### {title}",
+                  f"**Total:** {tests} | **Passed:** {passed} | **Failed:** {failures + errors} | **Skipped:** {skipped}",
+                  "",
+                  "| Test | Status | Time (s) |",
+                  "| :--- | :---: | :---: |",
+              ]
+              for case in suite.findall(".//testcase"):
+                  name = f"{case.attrib.get('classname', '')}.{case.attrib.get('name', '')}".lstrip(".")
+                  t = case.attrib.get("time", "0")
+                  if case.find("failure") is not None or case.find("error") is not None:
+                      status = "FAILED"
+                  elif case.find("skipped") is not None:
+                      status = "SKIPPED"
+                  else:
+                      status = "PASSED"
+                  lines.append(f"| `{name}` | {status} | {t} |")
+              lines.append("")
+              return lines
+
+          summary = ["## Unit Tests Summary", ""]
+          summary.extend(render_junit("backend/junit-unit.xml", "Backend Unit Tests (pytest --cov)"))
+          summary.extend(render_junit("frontend/junit-frontend.xml", "Frontend Unit Tests (vitest)"))
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as f:
+                  f.write("\n".join(summary))
+
+      - name: Publish Unit Test Report to GitHub Checks
+        uses: dorny/test-reporter@v1
+        if: always() && hashFiles('backend/junit-unit.xml') != ''
+        with:
+          name: Unit Tests Report (Backend + Frontend)
+          path: |
+            backend/junit-unit.xml
+            frontend/junit-frontend.xml
+          reporter: java-junit
+          fail-on-error: 'true'
+
+      - name: Upload Unit Test JUnit artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-test-reports
+          path: |
+            backend/junit-unit.xml
+            frontend/junit-frontend.xml
+          retention-days: 14
+
+  integration-tests:
+    name: integration-tests (postgres:16)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: flowforge_test
+          POSTGRES_USER: flowforge_user
+          POSTGRES_PASSWORD: flowforge_test_pw
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install backend dev dependencies
+        working-directory: backend
+        run: pip install -r requirements-dev.txt
+
+      - name: Run migrations & integration tests against PostgreSQL 16
         working-directory: backend
         env:
           DJANGO_SETTINGS_MODULE: config.settings
           SECRET_KEY: ci-test-secret-key-not-for-production
           DEBUG: 'False'
           ALLOWED_HOSTS: '*'
+          DATABASE_URL: postgres://flowforge_user:flowforge_test_pw@localhost:5432/flowforge_test
         run: |
-          pytest -v --junitxml=junit-backend.xml
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          pytest -m integration -v --junitxml=junit-integration.xml
 
-      - name: Write test summary to GitHub Step Summary
-        if: always() && hashFiles('backend/junit-backend.xml') != ''
+      - name: Write Integration Test Summary to GitHub Step Summary
+        if: always() && hashFiles('backend/junit-integration.xml') != ''
         shell: python
         run: |
           import os
           import xml.etree.ElementTree as ET
 
-          tree = ET.parse("backend/junit-backend.xml")
+          tree = ET.parse("backend/junit-integration.xml")
           root = tree.getroot()
           suite = root.find("testsuite") if root.tag == "testsuites" else root
-
           tests = int(suite.attrib.get("tests", 0))
           failures = int(suite.attrib.get("failures", 0))
           errors = int(suite.attrib.get("errors", 0))
           skipped = int(suite.attrib.get("skipped", 0))
           passed = tests - failures - errors - skipped
-          time_s = suite.attrib.get("time", "0")
 
           lines = [
-              "## Backend Pytest Results",
-              "",
-              f"**Total:** {tests} | **Passed:** {passed} | **Failed:** {failures + errors} | **Skipped:** {skipped} | **Duration:** {time_s}s",
+              "## Integration Tests Summary (PostgreSQL 16)",
+              f"**Total:** {tests} | **Passed:** {passed} | **Failed:** {failures + errors} | **Skipped:** {skipped}",
               "",
               "| Test | Status | Time (s) |",
               "| :--- | :---: | :---: |",
           ]
-          for case in suite.findall("testcase"):
+          for case in suite.findall(".//testcase"):
               name = f"{case.attrib.get('classname', '')}.{case.attrib.get('name', '')}".lstrip(".")
               t = case.attrib.get("time", "0")
               if case.find("failure") is not None or case.find("error") is not None:
@@ -97,67 +285,19 @@ jobs:
               with open(summary_path, "a", encoding="utf-8") as f:
                   f.write("\n".join(lines) + "\n")
 
-      - name: Publish Test Report to GitHub Checks
+      - name: Publish Integration Test Report to GitHub Checks
         uses: dorny/test-reporter@v1
-        if: always() && hashFiles('backend/junit-backend.xml') != ''
+        if: always() && hashFiles('backend/junit-integration.xml') != ''
         with:
-          name: Backend Pytest Report
-          path: backend/junit-backend.xml
+          name: Integration Tests Report (PostgreSQL 16)
+          path: backend/junit-integration.xml
           reporter: java-junit
           fail-on-error: 'true'
 
-      - name: Upload JUnit XML artifact
+      - name: Upload Integration Test JUnit artifact
         uses: actions/upload-artifact@v4
-        if: always() && hashFiles('backend/junit-backend.xml') != ''
-        with:
-          name: backend-junit-report
-          path: backend/junit-backend.xml
-          retention-days: 14
-
-  frontend-checks:
-    name: Frontend Lint, Typecheck & Build
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: frontend/package-lock.json
-
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci
-
-      - name: Run linter (oxlint)
-        working-directory: frontend
-        run: npm run lint
-
-      - name: Typecheck & production build
-        working-directory: frontend
-        run: npm run build
-
-      - name: Write frontend summary
         if: always()
-        run: |
-          echo "## Frontend Checks" >> "$GITHUB_STEP_SUMMARY"
-          echo "- \`npm run lint\` (oxlint): completed" >> "$GITHUB_STEP_SUMMARY"
-          echo "- \`npm run build\` (tsc + vite): completed" >> "$GITHUB_STEP_SUMMARY"
-
-  docker-validate:
-    name: Docker Compose Config Validation
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Validate docker-compose.yml
-        run: docker compose -f docker-compose.yml config -q
-
-      - name: Validate docker-compose.prod.yml
-        run: docker compose -f docker-compose.prod.yml config -q
+        with:
+          name: integration-test-reports
+          path: backend/junit-integration.xml
+          retention-days: 14

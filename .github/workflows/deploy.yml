@@ -1,0 +1,122 @@
+name: FlowForge CD (Build & Deploy)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/flowforge-backend
+  FRONTEND_IMAGE: ghcr.io/${{ github.repository_owner }}/flowforge-frontend
+
+jobs:
+  build-and-push:
+    name: build-and-push (GHCR + Trivy)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Build backend image (local load for Trivy scan)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile.prod
+          load: true
+          push: false
+          tags: |
+            ${{ env.BACKEND_IMAGE }}:${{ github.sha }}
+            ${{ env.BACKEND_IMAGE }}:latest
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Build frontend image (local load for Trivy scan)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile.prod
+          load: true
+          push: false
+          tags: |
+            ${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
+            ${{ env.FRONTEND_IMAGE }}:latest
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Scan backend image with Trivy (CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.BACKEND_IMAGE }}:${{ github.sha }}
+          format: table
+          exit-code: 1
+          ignore-unfixed: true
+          severity: CRITICAL
+
+      - name: Scan frontend image with Trivy (CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
+          format: table
+          exit-code: 1
+          ignore-unfixed: true
+          severity: CRITICAL
+
+      - name: Push images to GHCR
+        run: |
+          docker push "${{ env.BACKEND_IMAGE }}:${{ github.sha }}"
+          docker push "${{ env.BACKEND_IMAGE }}:latest"
+          docker push "${{ env.FRONTEND_IMAGE }}:${{ github.sha }}"
+          docker push "${{ env.FRONTEND_IMAGE }}:latest"
+
+  deploy:
+    name: deploy (Ubuntu VPS)
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: production
+      cancel-in-progress: false
+
+    steps:
+      - name: Dry-run notice when VPS SSH secrets are not configured
+        if: ${{ secrets.SSH_HOST == '' || secrets.SSH_KEY == '' }}
+        run: |
+          echo "SSH_HOST / SSH_KEY secrets are not set — running in dry-run mode (no live VPS SSH)."
+          echo "Would run on VPS: ./deploy/deploy.sh ${{ github.sha }}"
+          {
+            echo "## Deploy (Dry-Run)"
+            echo "- \`SSH_HOST\` / \`SSH_KEY\` secrets are not configured yet."
+            echo "- Images were built, scanned with Trivy, and pushed to GHCR with tag \`${{ github.sha }}\`."
+            echo "- Command ready for VPS: \`./deploy/deploy.sh ${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy to VPS via SSH
+        if: ${{ secrets.SSH_HOST != '' && secrets.SSH_KEY != '' }}
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER || 'deploy' }}
+          key: ${{ secrets.SSH_KEY }}
+          script: |
+            set -euo pipefail
+            cd "${DEPLOY_PATH:-/opt/flowforge}"
+            echo "${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+            export GHCR_BACKEND_IMAGE="${{ env.BACKEND_IMAGE }}"
+            export GHCR_FRONTEND_IMAGE="${{ env.FRONTEND_IMAGE }}"
+            ./deploy/deploy.sh "${{ github.sha }}"

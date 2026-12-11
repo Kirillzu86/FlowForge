@@ -14,7 +14,11 @@ def publish_event(channel: str, event_type: str, data: dict):
     # Try publishing to Redis first if configured
     try:
         import redis
-        r = redis.Redis.from_url(settings.CELERY_BROKER_URL, socket_timeout=1.0)
+        r = redis.Redis.from_url(
+            settings.CELERY_BROKER_URL,
+            socket_timeout=1.0,
+            socket_connect_timeout=0.2,
+        )
         r.publish(channel, payload)
     except Exception:
         pass

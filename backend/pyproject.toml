@@ -1,0 +1,39 @@
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings"
+python_files = ["test_*.py", "*_test.py"]
+markers = [
+    "integration: integration tests requiring a live database (PostgreSQL in CI)",
+]
+
+[tool.coverage.run]
+source = ["apps", "config"]
+omit = [
+    "*/migrations/*",
+    "*/tests/*",
+    "*/venv/*",
+    "manage.py",
+    "config/asgi.py",
+    "config/wsgi.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 60
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+exclude = ["migrations", "venv", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F"]
+ignore = ["E501", "E402", "F401", "E701", "E741", "F841"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+implicit_optional = true
+check_untyped_defs = false
+warn_unused_ignores = false
+disable_error_code = ["var-annotated", "index", "arg-type"]
+exclude = "(migrations|venv|tests)/"

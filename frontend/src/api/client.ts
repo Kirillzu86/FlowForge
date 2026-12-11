@@ -173,7 +173,7 @@ export const api = {
 };
 
 // Local cycle detection helper
-function localDetectCycles(nodes: any[], edges: any[]) {
+export function localDetectCycles(nodes: any[], edges: any[]) {
   const adj: Record<string, string[]> = {};
   const inDegree: Record<string, number> = {};
   nodes.forEach(n => {

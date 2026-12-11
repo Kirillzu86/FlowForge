@@ -4,6 +4,8 @@ services:
   postgres:
     image: postgres:16-alpine
     restart: always
+    networks:
+      - app
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-flowforge}
       POSTGRES_USER: ${POSTGRES_USER:-flowforge_user}
@@ -19,6 +21,8 @@ services:
   redis:
     image: redis:7-alpine
     restart: always
+    networks:
+      - app
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
@@ -32,8 +36,10 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile.prod
-    image: flowforge-backend:latest
+    image: ${GHCR_BACKEND_IMAGE:-flowforge-backend}:${IMAGE_TAG:-latest}
     restart: always
+    networks:
+      - app
     depends_on:
       postgres:
         condition: service_healthy
@@ -50,6 +56,8 @@ services:
       - HOME=/tmp
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8000:8000"
     command: >
       sh -c "python manage.py migrate --noinput &&
              python manage.py seed_data &&
@@ -57,8 +65,10 @@ services:
              gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3 --threads 2 --timeout 120 --worker-tmp-dir /tmp"
 
   celery_worker:
-    image: flowforge-backend:latest
+    image: ${GHCR_BACKEND_IMAGE:-flowforge-backend}:${IMAGE_TAG:-latest}
     restart: always
+    networks:
+      - app
     depends_on:
       - backend
       - postgres
@@ -76,6 +86,8 @@ services:
   ollama:
     image: ollama/ollama:latest
     restart: always
+    networks:
+      - app
     expose:
       - "11434"
     volumes:
@@ -85,7 +97,10 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile.prod
+    image: ${GHCR_FRONTEND_IMAGE:-flowforge-frontend}:${IMAGE_TAG:-latest}
     restart: always
+    networks:
+      - app
     depends_on:
       - backend
     ports:
@@ -95,3 +110,7 @@ volumes:
   postgres_data:
   redis_data:
   ollama_models:
+
+networks:
+  app:
+    driver: bridge
