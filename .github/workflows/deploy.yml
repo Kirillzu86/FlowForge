@@ -94,8 +94,20 @@ jobs:
       cancel-in-progress: false
 
     steps:
+      - name: Check if VPS SSH secrets are configured
+        id: check_ssh
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: |
+          if [[ -n "${SSH_HOST:-}" && -n "${SSH_KEY:-}" ]]; then
+            echo "has_ssh=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_ssh=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Dry-run notice when VPS SSH secrets are not configured
-        if: ${{ secrets.SSH_HOST == '' || secrets.SSH_KEY == '' }}
+        if: steps.check_ssh.outputs.has_ssh != 'true'
         run: |
           echo "SSH_HOST / SSH_KEY secrets are not set — running in dry-run mode (no live VPS SSH)."
           echo "Would run on VPS: ./deploy/deploy.sh ${{ github.sha }}"
@@ -107,7 +119,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Deploy to VPS via SSH
-        if: ${{ secrets.SSH_HOST != '' && secrets.SSH_KEY != '' }}
+        if: steps.check_ssh.outputs.has_ssh == 'true'
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SSH_HOST }}
