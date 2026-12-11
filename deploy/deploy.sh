@@ -55,7 +55,7 @@ IMAGE_TAG="$SHA" docker compose -f "$COMPOSE_FILE" up -d
 echo "[5/6] Verifying /api/health/ (10 attempts)..."
 HEALTHY=false
 for attempt in $(seq 1 10); do
-  if curl -fsS "$HEALTHCHECK_URL" >/dev/null 2>&1; then
+  if docker compose -f "$COMPOSE_FILE" exec -T backend python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health/', timeout=3)" >/dev/null 2>&1; then
     echo "Healthcheck passed on attempt $attempt/10"
     HEALTHY=true
     break
