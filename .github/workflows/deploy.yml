@@ -1,7 +1,9 @@
 name: FlowForge CD (Build & Deploy)
 
 on:
-  push:
+  workflow_run:
+    workflows: ["FlowForge CI"]
+    types: [completed]
     branches: [main, master]
   workflow_dispatch:
 
@@ -17,16 +19,21 @@ env:
 jobs:
   build-and-push:
     name: build-and-push (GHCR + Trivy)
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
-      - name: Normalize lowercase GHCR image names
+      - name: Normalize lowercase GHCR image names and target SHA
         id: meta
         run: |
           OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          TARGET_SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
+          echo "sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
           echo "backend_image=${{ env.REGISTRY }}/${OWNER}/${{ env.BACKEND_IMAGE_NAME }}" >> "$GITHUB_OUTPUT"
           echo "frontend_image=${{ env.REGISTRY }}/${OWNER}/${{ env.FRONTEND_IMAGE_NAME }}" >> "$GITHUB_OUTPUT"
 
@@ -48,7 +55,7 @@ jobs:
           load: true
           push: false
           tags: |
-            ${{ steps.meta.outputs.backend_image }}:${{ github.sha }}
+            ${{ steps.meta.outputs.backend_image }}:${{ steps.meta.outputs.sha }}
             ${{ steps.meta.outputs.backend_image }}:latest
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
@@ -61,7 +68,7 @@ jobs:
           load: true
           push: false
           tags: |
-            ${{ steps.meta.outputs.frontend_image }}:${{ github.sha }}
+            ${{ steps.meta.outputs.frontend_image }}:${{ steps.meta.outputs.sha }}
             ${{ steps.meta.outputs.frontend_image }}:latest
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
@@ -69,7 +76,7 @@ jobs:
       - name: Scan backend image with Trivy (CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ steps.meta.outputs.backend_image }}:${{ github.sha }}
+          image-ref: ${{ steps.meta.outputs.backend_image }}:${{ steps.meta.outputs.sha }}
           format: table
           exit-code: 1
           ignore-unfixed: true
@@ -78,7 +85,7 @@ jobs:
       - name: Scan frontend image with Trivy (CRITICAL)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ steps.meta.outputs.frontend_image }}:${{ github.sha }}
+          image-ref: ${{ steps.meta.outputs.frontend_image }}:${{ steps.meta.outputs.sha }}
           format: table
           exit-code: 1
           ignore-unfixed: true
@@ -86,9 +93,9 @@ jobs:
 
       - name: Push images to GHCR
         run: |
-          docker push "${{ steps.meta.outputs.backend_image }}:${{ github.sha }}"
+          docker push "${{ steps.meta.outputs.backend_image }}:${{ steps.meta.outputs.sha }}"
           docker push "${{ steps.meta.outputs.backend_image }}:latest"
-          docker push "${{ steps.meta.outputs.frontend_image }}:${{ github.sha }}"
+          docker push "${{ steps.meta.outputs.frontend_image }}:${{ steps.meta.outputs.sha }}"
           docker push "${{ steps.meta.outputs.frontend_image }}:latest"
 
   deploy:
@@ -116,13 +123,14 @@ jobs:
       - name: Dry-run notice when VPS SSH secrets are not configured
         if: steps.check_ssh.outputs.has_ssh != 'true'
         run: |
+          TARGET_SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
           echo "SSH_HOST / SSH_KEY secrets are not set — running in dry-run mode (no live VPS SSH)."
-          echo "Would run on VPS: ./deploy/deploy.sh ${{ github.sha }}"
+          echo "Would run on VPS: ./deploy/deploy.sh ${TARGET_SHA}"
           {
             echo "## Deploy (Dry-Run)"
             echo "- \`SSH_HOST\` / \`SSH_KEY\` secrets are not configured yet."
-            echo "- Images were built, scanned with Trivy, and pushed to GHCR with tag \`${{ github.sha }}\`."
-            echo "- Command ready for VPS: \`./deploy/deploy.sh ${{ github.sha }}\`"
+            echo "- Images were built, scanned with Trivy, and pushed to GHCR with tag \`${TARGET_SHA}\`."
+            echo "- Command ready for VPS: \`./deploy/deploy.sh ${TARGET_SHA}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Deploy to VPS via SSH
@@ -139,4 +147,4 @@ jobs:
             OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
             export GHCR_BACKEND_IMAGE="${{ env.REGISTRY }}/${OWNER}/${{ env.BACKEND_IMAGE_NAME }}"
             export GHCR_FRONTEND_IMAGE="${{ env.REGISTRY }}/${OWNER}/${{ env.FRONTEND_IMAGE_NAME }}"
-            ./deploy/deploy.sh "${{ github.sha }}"
+            ./deploy/deploy.sh "${{ github.event.workflow_run.head_sha || github.sha }}"
