@@ -11,8 +11,8 @@ permissions:
 
 env:
   REGISTRY: ghcr.io
-  BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/flowforge-backend
-  FRONTEND_IMAGE: ghcr.io/${{ github.repository_owner }}/flowforge-frontend
+  BACKEND_IMAGE_NAME: flowforge-backend
+  FRONTEND_IMAGE_NAME: flowforge-frontend
 
 jobs:
   build-and-push:
@@ -22,6 +22,13 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Normalize lowercase GHCR image names
+        id: meta
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "backend_image=${{ env.REGISTRY }}/${OWNER}/${{ env.BACKEND_IMAGE_NAME }}" >> "$GITHUB_OUTPUT"
+          echo "frontend_image=${{ env.REGISTRY }}/${OWNER}/${{ env.FRONTEND_IMAGE_NAME }}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -41,8 +48,8 @@ jobs:
           load: true
           push: false
           tags: |
-            ${{ env.BACKEND_IMAGE }}:${{ github.sha }}
-            ${{ env.BACKEND_IMAGE }}:latest
+            ${{ steps.meta.outputs.backend_image }}:${{ github.sha }}
+            ${{ steps.meta.outputs.backend_image }}:latest
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
 
@@ -54,24 +61,24 @@ jobs:
           load: true
           push: false
           tags: |
-            ${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
-            ${{ env.FRONTEND_IMAGE }}:latest
+            ${{ steps.meta.outputs.frontend_image }}:${{ github.sha }}
+            ${{ steps.meta.outputs.frontend_image }}:latest
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
 
       - name: Scan backend image with Trivy (CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ env.BACKEND_IMAGE }}:${{ github.sha }}
+          image-ref: ${{ steps.meta.outputs.backend_image }}:${{ github.sha }}
           format: table
           exit-code: 1
           ignore-unfixed: true
           severity: CRITICAL
 
       - name: Scan frontend image with Trivy (CRITICAL)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: ${{ env.FRONTEND_IMAGE }}:${{ github.sha }}
+          image-ref: ${{ steps.meta.outputs.frontend_image }}:${{ github.sha }}
           format: table
           exit-code: 1
           ignore-unfixed: true
@@ -79,10 +86,10 @@ jobs:
 
       - name: Push images to GHCR
         run: |
-          docker push "${{ env.BACKEND_IMAGE }}:${{ github.sha }}"
-          docker push "${{ env.BACKEND_IMAGE }}:latest"
-          docker push "${{ env.FRONTEND_IMAGE }}:${{ github.sha }}"
-          docker push "${{ env.FRONTEND_IMAGE }}:latest"
+          docker push "${{ steps.meta.outputs.backend_image }}:${{ github.sha }}"
+          docker push "${{ steps.meta.outputs.backend_image }}:latest"
+          docker push "${{ steps.meta.outputs.frontend_image }}:${{ github.sha }}"
+          docker push "${{ steps.meta.outputs.frontend_image }}:latest"
 
   deploy:
     name: deploy (Ubuntu VPS)
@@ -120,7 +127,7 @@ jobs:
 
       - name: Deploy to VPS via SSH
         if: steps.check_ssh.outputs.has_ssh == 'true'
-        uses: appleboy/ssh-action@v1.0.3
+        uses: appleboy/ssh-action@v1.2.5
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER || 'deploy' }}
@@ -129,6 +136,7 @@ jobs:
             set -euo pipefail
             cd "${DEPLOY_PATH:-/opt/flowforge}"
             echo "${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-            export GHCR_BACKEND_IMAGE="${{ env.BACKEND_IMAGE }}"
-            export GHCR_FRONTEND_IMAGE="${{ env.FRONTEND_IMAGE }}"
+            OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+            export GHCR_BACKEND_IMAGE="${{ env.REGISTRY }}/${OWNER}/${{ env.BACKEND_IMAGE_NAME }}"
+            export GHCR_FRONTEND_IMAGE="${{ env.REGISTRY }}/${OWNER}/${{ env.FRONTEND_IMAGE_NAME }}"
             ./deploy/deploy.sh "${{ github.sha }}"
